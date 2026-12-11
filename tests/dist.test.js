@@ -6,13 +6,14 @@ const readDist = (path) => readFile(new URL(`../dist/${path}`, import.meta.url),
 const readDistBinary = (path) => readFile(new URL(`../dist/${path}`, import.meta.url));
 
 test("production build contains a loadable localized Manifest V3 extension", async () => {
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const manifest = JSON.parse(await readDist("manifest.json"));
   const popup = await readDist("index.html");
   const background = await readDist("background.js");
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "__MSG_extensionName__");
-  assert.equal(manifest.version, "1.0.1");
+  assert.equal(manifest.version, version);
   assert.equal(manifest.default_locale, "en");
   assert.equal(manifest.action.default_popup, "index.html");
   assert.equal(manifest.action.default_icon[16], "icons/icon-16.png");
@@ -20,6 +21,7 @@ test("production build contains a loadable localized Manifest V3 extension", asy
   assert.equal(manifest.background.service_worker, "background.js");
   assert.equal(manifest.background.type, "module");
   assert.ok(manifest.permissions.includes("storage"));
+  assert.ok(manifest.permissions.includes("alarms"));
   assert.ok(manifest.permissions.includes("declarativeNetRequestWithHostAccess"));
   assert.equal(manifest.permissions.includes("clipboardWrite"), false);
   assert.deepEqual(manifest.host_permissions, ["<all_urls>"]);

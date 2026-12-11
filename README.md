@@ -12,6 +12,7 @@ Header Patch is a small Manifest V3 extension for Chrome and Edge that sets or o
 
 - Set request headers for HTTP and HTTPS resources.
 - Enable or pause individual rules or all rules at once.
+- Turning on the master switch starts a 30-minute auto-off timer by default. Use the clock beside the switch to change the duration or restart the countdown.
 - Keep matching keys together and collapsed from the second rule onward, with the active rule visible.
 - Keep matching keys mutually exclusive: enabling one disables the others without changing saved order.
 - Duplicate, delete, drag, and keyboard-reorder individual rules or complete groups.
@@ -60,7 +61,7 @@ Version tags create a verified ZIP and GitHub Release. After the first manual Ed
 
 ## Permissions
 
-Header Patch requests `storage`, `declarativeNetRequestWithHostAccess`, and `<all_urls>` host access. Broad host access is required because user-defined request-header rules may target any HTTP or HTTPS page the user visits. Export uses a user-initiated copy operation and does not request clipboard permission. The extension does not include telemetry, analytics, or remote API calls.
+Header Patch requests `storage`, `declarativeNetRequestWithHostAccess`, `alarms`, and `<all_urls>` host access. The `alarms` permission lets the timer run after the popup closes. Broad host access is required because user-defined request-header rules may target any HTTP or HTTPS page the user visits. Export uses a user-initiated copy operation and does not request clipboard permission. The extension does not include telemetry, analytics, or remote API calls.
 
 Header values can contain sensitive information. Add only values you understand and trust, and remove rules when they are no longer needed. See [PRIVACY.md](PRIVACY.md) for details.
 

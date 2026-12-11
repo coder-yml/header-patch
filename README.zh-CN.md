@@ -12,6 +12,7 @@ Header Patch 是一个适用于 Chrome 和 Edge 的轻量级 Manifest V3 扩展�
 
 - 为 HTTP 和 HTTPS 资源设置请求 Header。
 - 单独启停规则，或通过总开关统一暂停和恢复。
+- 打开总开关后默认 30 分钟自动关闭。点击总开关旁的时钟可调整时长，也可在开启期间重新计时。
 - 同 Key 达到两条时自动聚合折叠，折叠态外显当前生效项。
 - 勾选同名 Key 时自动取消其它同名项，但不会改变保存顺序。
 - 支持复制、删除、拖拽和键盘排序单条规则或整个分组。
@@ -60,7 +61,7 @@ npm run test:e2e
 
 ## 权限说明
 
-Header Patch 使用 `storage`、`declarativeNetRequestWithHostAccess` 和 `<all_urls>` 主机权限。由于用户配置的请求 Header 可能需要作用于任意 HTTP 或 HTTPS 页面，因此需要完整主机访问权限。导出仅在用户点击时执行复制，不申请剪切板权限。扩展不包含遥测、统计或远程 API 请求。
+Header Patch 使用 `storage`、`declarativeNetRequestWithHostAccess`、`alarms` 和 `<all_urls>` 主机权限。`alarms` 让定时关闭在弹窗关闭后继续运行。由于用户配置的请求 Header 可能需要作用于任意 HTTP 或 HTTPS 页面，因此需要完整主机访问权限。导出仅在用户点击时执行复制，不申请剪切板权限。扩展不包含遥测、统计或远程 API 请求。
 
 Header 值可能包含敏感信息。请只添加你理解并信任的内容，不再需要时及时删除规则。详细说明见 [PRIVACY.md](PRIVACY.md)。
 

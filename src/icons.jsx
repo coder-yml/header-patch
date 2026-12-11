@@ -15,3 +15,4 @@ export const AddIcon = () => <Svg strokeWidth="1.8"><path d="M12 5v14M5 12h14" /
 export const ImportIcon = () => <Svg><path d="M12 5H5v14h7" /><path d="M20 12H9m0 0 3-3m-3 3 3 3" /></Svg>;
 export const ExportIcon = () => <Svg><path d="M12 5h7v14h-7" /><path d="M4 12h11m0 0-3-3m3 3-3 3" /></Svg>;
 export const CloseIcon = () => <Svg strokeWidth="1.8"><path d="m7 7 10 10M17 7 7 17" /></Svg>;
+export const ClockIcon = () => <Svg><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></Svg>;

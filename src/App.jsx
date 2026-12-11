@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExportDialog, ImportDialog } from "./Dialogs.jsx";
+import { AutoOffDialog, ExportDialog, ImportDialog } from "./Dialogs.jsx";
 import RuleList from "./RuleList.jsx";
 import {
   buildRuleGroups,
@@ -11,14 +11,44 @@ import {
   moveTopLevel,
   moveTopLevelByDirection
 } from "./groups.js";
-import { AddIcon, BrandIcon, ExportIcon, ImportIcon } from "./icons.jsx";
+import { AddIcon, BrandIcon, ClockIcon, ExportIcon, ImportIcon } from "./icons.jsx";
 import { browserLocale, t } from "./i18n.js";
 import { analyzeHeaderRules, replaceHeaderRule } from "./rules.js";
 import { cloneDefaultState, makeRuleId } from "./state.js";
 import { exportableRules } from "./transfer.js";
-import { loadLanguage, loadState, persistLanguage, persistState } from "./storage.js";
+import { loadLanguage, loadState, persistLanguage, persistState, subscribeToState } from "./storage.js";
 
 const sameOrder = (left, right) => left.length === right.length && left.every((rule, index) => rule.id === right[index]?.id);
+
+function AutoOffButton({ deadline, open, onOpen, onElapsed, tr }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (deadline === null) return;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= deadline) {
+        window.clearInterval(timer);
+        onElapsed();
+      }
+    };
+    const timer = window.setInterval(tick, 1000);
+    tick();
+    return () => window.clearInterval(timer);
+  }, [deadline, onElapsed]);
+
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = String(Math.floor(seconds / 60) % 60).padStart(2, "0");
+  const countdown = `${hours ? `${hours}:` : ""}${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  const description = deadline === null ? undefined : tr("autoOffCountdown", { countdown });
+
+  return (
+    <button className="auto-off-button" type="button" aria-haspopup="dialog" aria-expanded={open} aria-label={tr("autoOff")} aria-description={description} title={description || tr("autoOff")} onClick={onOpen}>
+      {deadline === null ? <ClockIcon /> : <span aria-hidden="true">{countdown}</span>}
+    </button>
+  );
+}
 
 export default function App() {
   const [state, setState] = useState(null);
@@ -33,6 +63,8 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [autoOffOpen, setAutoOffOpen] = useState(false);
+  const [switchBusy, setSwitchBusy] = useState(false);
   const stateRef = useRef(null);
   const projectionTimer = useRef(null);
   const toastTimer = useRef(null);
@@ -47,48 +79,60 @@ export default function App() {
 
   useEffect(() => {
     let disposed = false;
-    Promise.all([loadState(), loadLanguage()])
-      .catch(() => {
-        showToast("readFailed", undefined, "error");
-        return [cloneDefaultState(), null];
-      })
+    let latestControls;
+    const unsubscribe = subscribeToState(({ active, autoOffAt, autoOffMinutes }) => {
+      latestControls = { active, autoOffAt, autoOffMinutes };
+      const current = stateRef.current;
+      if (!current || (current.active === active && current.autoOffAt === autoOffAt && current.autoOffMinutes === autoOffMinutes)) return;
+      stateRef.current = { ...current, ...latestControls };
+      setState(stateRef.current);
+    });
+
+    const savedState = loadState().catch(() => {
+      if (!disposed) showToast("readFailed", undefined, "error");
+      return cloneDefaultState();
+    });
+    Promise.all([savedState, loadLanguage().catch(() => null)])
       .then(([loadedState, savedLocale]) => {
         if (disposed) return;
-        stateRef.current = loadedState;
-        setState(loadedState);
+        stateRef.current = { ...loadedState, ...latestControls };
+        setState(stateRef.current);
         setProjectionRules(loadedState.rules);
         setLocale(savedLocale || browserLocale());
-        persistState(loadedState).catch(() => showToast("saveFailed", undefined, "error"));
       });
 
-    const flush = () => stateRef.current && persistState(stateRef.current).catch(() => undefined);
     const clearSelection = (event) => {
       if (!event.target.closest(".rule, .rule-group, dialog")) setSelected(null);
     };
-    window.addEventListener("pagehide", flush);
     document.addEventListener("pointerdown", clearSelection);
     return () => {
       disposed = true;
-      window.removeEventListener("pagehide", flush);
+      unsubscribe();
       document.removeEventListener("pointerdown", clearSelection);
       window.clearTimeout(projectionTimer.current);
       window.clearTimeout(toastTimer.current);
       window.clearTimeout(movedTimer.current);
     };
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  const commitState = useCallback((updater) => {
-    if (!stateRef.current) return null;
-    const next = typeof updater === "function" ? updater(stateRef.current) : updater;
-    stateRef.current = next;
-    setState(next);
-    persistState(next).catch(() => showToast("saveFailed", undefined, "error"));
-    return next;
+  const refreshAutoOff = useCallback(() => {
+    loadState().catch(() => showToast("autoOffRefreshFailed", undefined, "error"));
   }, [showToast]);
+
+  const toggleMasterSwitch = async () => {
+    setSwitchBusy(true);
+    try {
+      await persistState({ active: !stateRef.current.active });
+    } catch {
+      showToast("masterSwitchFailed", undefined, "error");
+    } finally {
+      setSwitchBusy(false);
+    }
+  };
 
   const restoreFocusedInput = (snapshot) => {
     if (!snapshot) return;
@@ -123,7 +167,9 @@ export default function App() {
     if (!current) return null;
     const nextRules = typeof producer === "function" ? producer(current.rules) : producer;
     if (nextRules === current.rules) return current.rules;
-    commitState({ ...current, rules: nextRules });
+    stateRef.current = { ...current, rules: nextRules };
+    setState(stateRef.current);
+    persistState({ rules: nextRules }).catch(() => showToast("saveFailed", undefined, "error"));
 
     const projection = options.projection || "immediate";
     const transient = options.transient || "clear";
@@ -144,7 +190,7 @@ export default function App() {
     if (projection === "deferred") projectionTimer.current = window.setTimeout(applyProjection, 320);
     else applyProjection();
     return nextRules;
-  }, [commitState]);
+  }, [showToast]);
 
   const rules = state?.rules || [];
   const analysis = useMemo(() => analyzeHeaderRules(rules), [rules]);
@@ -273,7 +319,8 @@ export default function App() {
               <button className="language-toggle" type="button" lang={locale === "zh-CN" ? "en" : "zh-CN"} aria-label={tr("switchLanguage")} title={tr("switchLanguage")} onClick={toggleLanguage}><span aria-hidden="true">{locale === "zh-CN" ? "En" : "Zh"}</span></button>
               <button className="group-view-button" type="button" disabled={!expandableKeys.length} aria-expanded={allExpanded} title={expandableKeys.length ? tr(allExpanded ? "collapseAll" : "expandAll") : tr("noExpandableGroups")} onClick={toggleAllGroups}>{tr(allExpanded ? "collapseAll" : "expandAll")}</button>
               <span className="rule-count" title={tr("appliedCountTitle", appliedCount)}>{tr("appliedCount", appliedCount)}</span>
-              <button className="switch" type="button" role="switch" aria-checked={state.active} aria-label={tr("enableAll")} title={tr("masterSwitch")} onClick={() => commitState((current) => ({ ...current, active: !current.active }))} />
+              <AutoOffButton deadline={state.autoOffAt} open={autoOffOpen} onOpen={() => setAutoOffOpen(true)} onElapsed={refreshAutoOff} tr={tr} />
+              <button className="switch" type="button" role="switch" aria-checked={state.active} aria-label={tr("enableAll")} title={tr("masterSwitch")} disabled={switchBusy} onClick={toggleMasterSwitch} />
             </div>
           </header>
 
@@ -311,6 +358,7 @@ export default function App() {
 
       <ImportDialog open={importOpen} tr={tr} onClose={() => setImportOpen(false)} onImport={importRules} />
       <ExportDialog open={exportOpen} rules={rules} tr={tr} onClose={() => setExportOpen(false)} onSuccess={(count) => showToast("copiedCount", { count })} />
+      <AutoOffDialog open={autoOffOpen} active={state.active} minutes={state.autoOffMinutes} tr={tr} onClose={() => setAutoOffOpen(false)} onSave={(autoOffMinutes) => persistState({ autoOffMinutes })} />
       <div className="sr-only" role="status" aria-live="polite">{moveAnnouncement}</div>
       <div className={`toast${toast ? " is-visible" : ""}`} data-tone={toast?.type === "error" ? "error" : "success"} role={toast?.type === "error" ? "alert" : "status"} aria-live={toast?.type === "error" ? "assertive" : "polite"}>{toast ? tr(toast.key, toast.values) : ""}</div>
     </>

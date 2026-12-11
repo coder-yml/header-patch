@@ -7,6 +7,7 @@ Header Patch does not collect, transmit, sell, or share personal data.
 The extension stores the following configuration with the browser's local extension storage:
 
 - Whether the extension is active.
+- The auto-off duration and any scheduled deadline.
 - Header names and values entered by the user.
 - Whether each rule is enabled.
 
@@ -15,6 +16,7 @@ This data stays in the browser profile. Header Patch has no analytics, telemetry
 ## How permissions are used
 
 - `storage` saves the user's rules locally.
+- `alarms` pauses request header changes when the auto-off timer expires.
 - `declarativeNetRequestWithHostAccess` applies those rules with the browser's declarative request API.
 - `<all_urls>` allows user-defined rules to work on any HTTP or HTTPS page the user chooses to visit.
 

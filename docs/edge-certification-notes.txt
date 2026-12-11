@@ -11,12 +11,15 @@ Test steps:
 5. Open Microsoft Edge DevTools, select Network, reload the page, and inspect an outgoing request. Request Headers should contain "X-Header-Patch-Test: enabled".
 6. Turn off the master switch and reload the page. The custom header should no longer be applied.
 7. Turn the switch on, close the popup, and reopen it. The rule remains because settings are stored locally.
+8. Select the clock beside the master switch. Confirm the default duration is 30 minutes, change it to 1 minute, and save.
+9. Close the popup and wait for the countdown to expire. Reload the page and confirm the custom header is absent. Reopen the popup and confirm the master switch is off and the rule is still saved.
 
 Additional information:
 - Individual rules can be enabled, duplicated, reordered, or deleted. Matching names form collapsible groups.
 - Enabling a duplicate header name automatically disables the other enabled rule with the same name.
 - Plain-text import and selectable clipboard export are available; no clipboard permission is requested.
 - The toolbar badge shows the number of active rules.
+- The alarms permission lets the master switch turn off when the countdown expires, even after the popup closes.
 - The interface follows the browser language initially and also provides a persistent English/Chinese switch.
 - Broad host access is necessary because users can apply their own rules to any HTTP or HTTPS site.
 - The extension has no account system, analytics, telemetry, advertising, remote API, external backend, or remotely executed code.

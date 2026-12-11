@@ -1,14 +1,16 @@
 import { buildDynamicRules, countApplicableRules } from "./rules.js";
 import { t } from "./i18n.js";
-import { normalizeState, STORAGE_KEY } from "./state.js";
+import { applyStatePatch, expireAutoOff, normalizeState, STORAGE_KEY } from "./state.js";
 import { LANGUAGE_KEY } from "./storage.js";
 
-let pendingState = null;
-let drainPromise = null;
+const AUTO_OFF_ALARM = "header-patch:auto-off";
+let queue = Promise.resolve();
+let appliedState = null;
 
-async function readState() {
-  const stored = await chrome.storage.local.get(STORAGE_KEY);
-  return normalizeState(stored[STORAGE_KEY]);
+function enqueue(operation) {
+  const result = queue.then(operation);
+  queue = result.catch(() => undefined);
+  return result;
 }
 
 async function updateBadge(state) {
@@ -22,8 +24,7 @@ async function updateBadge(state) {
   });
 }
 
-export async function applyState(value) {
-  const state = normalizeState(value);
+async function applyState(state) {
   const currentRules = await chrome.declarativeNetRequest.getDynamicRules();
   const dynamicRules = buildDynamicRules(state);
 
@@ -34,46 +35,85 @@ export async function applyState(value) {
   await updateBadge(state);
 }
 
-async function applyStoredState() {
-  await queueSave(await readState());
+function sameRules(saved, rules) {
+  return Array.isArray(saved) && saved.length === rules.length && rules.every((rule, index) => {
+    const other = saved[index];
+    return other?.id === rule.id && other.enabled === rule.enabled && other.key === rule.key && other.value === rule.value;
+  });
 }
 
-function queueSave(value) {
-  pendingState = normalizeState(value);
+async function syncAlarm(deadline) {
+  const alarm = await chrome.alarms.get(AUTO_OFF_ALARM);
+  if (deadline === null) {
+    if (alarm) await chrome.alarms.clear(AUTO_OFF_ALARM);
+  } else if (!alarm || Math.abs(alarm.scheduledTime - deadline) > 1) {
+    await chrome.alarms.create(AUTO_OFF_ALARM, { when: deadline });
+  }
+}
 
-  if (!drainPromise) {
-    drainPromise = (async () => {
-      while (pendingState) {
-        const latestState = pendingState;
-        pendingState = null;
-        await chrome.storage.local.set({ [STORAGE_KEY]: latestState });
-        await applyState(latestState);
+function retryAutoOff() {
+  return chrome.alarms.create(AUTO_OFF_ALARM, { delayInMinutes: 1 }).catch(console.error);
+}
+
+async function syncState(patch) {
+  const stored = (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
+  const current = normalizeState(stored);
+  const now = Date.now();
+  const next = patch ? applyStatePatch(current, patch, now) : expireAutoOff(current, now);
+  const deadline = next.autoOffAt;
+
+  if (deadline !== null) await syncAlarm(deadline);
+  if (stored?.active !== next.active || stored?.autoOffAt !== deadline ||
+      stored?.autoOffMinutes !== next.autoOffMinutes || !sameRules(stored?.rules, next.rules)) {
+    try {
+      await chrome.storage.local.set({ [STORAGE_KEY]: next });
+    } catch (error) {
+      if (current.autoOffAt !== null && current.autoOffAt <= now) {
+        await retryAutoOff();
+      } else if (deadline !== null && deadline !== current.autoOffAt) {
+        await syncAlarm(current.autoOffAt).catch(console.error);
       }
-    })().finally(() => {
-      drainPromise = null;
-    });
+      throw error;
+    }
   }
 
-  return drainPromise;
+  if (!appliedState || appliedState.active !== next.active || (next.active && !sameRules(appliedState.rules, next.rules))) {
+    try {
+      await applyState(next);
+      appliedState = next;
+    } catch (error) {
+      if (!next.active) await retryAutoOff();
+      throw error;
+    }
+  }
+  if (deadline === null) await syncAlarm(null);
+  return next;
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  applyStoredState().catch(console.error);
-});
+function reconcileStoredState() {
+  enqueue(() => syncState()).catch(console.error);
+}
 
-chrome.runtime.onStartup.addListener(() => {
-  applyStoredState().catch(console.error);
+chrome.runtime.onInstalled.addListener(reconcileStoredState);
+chrome.runtime.onStartup.addListener(reconcileStoredState);
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_OFF_ALARM) reconcileStoredState();
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === "local" && changes[LANGUAGE_KEY]) readState().then(updateBadge).catch(console.error);
+  if (areaName === "local" && changes[LANGUAGE_KEY]) {
+    enqueue(async () => updateBadge(await syncState())).catch(console.error);
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type !== "SAVE_STATE") return false;
+  const isRead = message?.type === "GET_STATE";
+  if (!isRead && message?.type !== "SAVE_STATE") return false;
 
-  queueSave(message.state)
-    .then(() => sendResponse({ ok: true }))
+  enqueue(() => syncState(isRead ? undefined : message.state))
+    .then((state) => sendResponse(isRead ? { ok: true, state } : { ok: true }))
     .catch((error) => sendResponse({ ok: false, error: error.message }));
   return true;
 });
+
+reconcileStoredState();

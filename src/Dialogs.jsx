@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { buildRuleGroups } from "./groups.js";
 import { CloseIcon } from "./icons.jsx";
+import { isAutoOffDuration, MAX_AUTO_OFF_MINUTES } from "./state.js";
 import { copyText, exportableRules, parseImportedHeaders, serializeRules } from "./transfer.js";
 
 function useDialog(open, dialogRef, onClose) {
@@ -19,6 +20,64 @@ function useDialog(open, dialogRef, onClose) {
 
 function closeOnBackdrop(event) {
   if (event.target === event.currentTarget) event.currentTarget.close();
+}
+
+export function AutoOffDialog({ open, active, minutes, tr, onClose, onSave }) {
+  const dialogRef = useRef(null);
+  const inputRef = useRef(null);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  useDialog(open, dialogRef, onClose);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    setValue(String(minutes));
+    setError(null);
+    const frame = requestAnimationFrame(() => inputRef.current?.select());
+    return () => cancelAnimationFrame(frame);
+  }, [open, minutes]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const duration = inputRef.current.valueAsNumber;
+    if (!isAutoOffDuration(duration)) {
+      setError("autoOffInvalidDuration");
+      inputRef.current.focus();
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave(duration);
+      dialogRef.current?.close();
+    } catch {
+      setError("autoOffSaveFailed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog ref={dialogRef} className="auto-off-dialog" aria-labelledby="auto-off-title" onClick={busy ? undefined : closeOnBackdrop} onCancel={busy ? (event) => event.preventDefault() : undefined}>
+      <form className="auto-off-dialog-card" noValidate onSubmit={submit}>
+        <header className="auto-off-dialog-header">
+          <h2 id="auto-off-title">{tr("autoOff")}</h2>
+          <button className="icon-button auto-off-close" type="button" disabled={busy} aria-label={tr("close")} onClick={() => dialogRef.current?.close()}><CloseIcon /></button>
+        </header>
+        <label className="auto-off-label" htmlFor="auto-off-minutes">{tr("autoOffMinutes")}</label>
+        <input ref={inputRef} id="auto-off-minutes" className="auto-off-input" type="number" min="1" max={MAX_AUTO_OFF_MINUTES} step="1" required disabled={busy} value={value}
+          aria-invalid={error === "autoOffInvalidDuration"} aria-describedby={error ? "auto-off-error auto-off-hint" : "auto-off-hint"}
+          onChange={(event) => { setValue(event.target.value); setError(null); }} />
+        <p id="auto-off-hint" className="auto-off-hint">{tr(active ? "autoOffRestartHint" : "autoOffStartHint")}</p>
+        {error && <p id="auto-off-error" className="auto-off-error" role="alert">{tr(error, { max: MAX_AUTO_OFF_MINUTES })}</p>}
+        <div className="auto-off-dialog-actions">
+          <button className="auto-off-submit" type="submit" disabled={busy}>{tr("autoOffSave")}</button>
+        </div>
+      </form>
+    </dialog>
+  );
 }
 
 export function ImportDialog({ open, tr, onClose, onImport }) {

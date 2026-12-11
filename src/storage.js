@@ -1,15 +1,11 @@
-import { normalizeState, STORAGE_KEY } from "./state.js";
+import { applyStatePatch, expireAutoOff, normalizeState, STORAGE_KEY } from "./state.js";
 
 export const LANGUAGE_KEY = "header-patch:locale:v1";
 
 const hasExtensionStorage = () => Boolean(globalThis.chrome?.storage?.local);
+const previewEvents = new EventTarget();
 
-export async function loadState() {
-  if (hasExtensionStorage()) {
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
-    return normalizeState(stored[STORAGE_KEY]);
-  }
-
+function readPreviewState() {
   try {
     return normalizeState(JSON.parse(localStorage.getItem(STORAGE_KEY)));
   } catch {
@@ -17,14 +13,51 @@ export async function loadState() {
   }
 }
 
-export async function persistState(state) {
+function savePreviewState(state) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  previewEvents.dispatchEvent(new CustomEvent("change", { detail: state }));
+}
+
+async function sendStateMessage(message) {
+  const response = await chrome.runtime.sendMessage(message);
+  if (!response?.ok) throw new Error(response?.error || `${message.type} failed`);
+  return response.state;
+}
+
+export async function loadState() {
   if (hasExtensionStorage()) {
-    const response = await chrome.runtime.sendMessage({ type: "SAVE_STATE", state });
-    if (!response?.ok) throw new Error(response?.error || "SAVE_STATE failed");
-    return;
+    try {
+      return await sendStateMessage({ type: "GET_STATE" });
+    } catch {
+      // Keep saved rules editable if the worker cannot apply them.
+      const stored = await chrome.storage.local.get(STORAGE_KEY);
+      return expireAutoOff(normalizeState(stored[STORAGE_KEY]));
+    }
   }
 
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  const stored = readPreviewState();
+  const state = expireAutoOff(stored);
+  if (state !== stored) savePreviewState(state);
+  return state;
+}
+
+export async function persistState(patch) {
+  if (hasExtensionStorage()) return sendStateMessage({ type: "SAVE_STATE", state: patch });
+  savePreviewState(applyStatePatch(readPreviewState(), patch));
+}
+
+export function subscribeToState(listener) {
+  if (hasExtensionStorage()) {
+    const onChanged = (changes, area) => {
+      if (area === "local" && changes[STORAGE_KEY]) listener(normalizeState(changes[STORAGE_KEY].newValue));
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => chrome.storage.onChanged.removeListener(onChanged);
+  }
+
+  const onChanged = (event) => listener(event.detail);
+  previewEvents.addEventListener("change", onChanged);
+  return () => previewEvents.removeEventListener("change", onChanged);
 }
 
 export async function loadLanguage() {

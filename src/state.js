@@ -1,9 +1,13 @@
 import { enforceExclusiveEnabledRules } from "./rules.js";
 
 export const STORAGE_KEY = "header-patch:state:v1";
+export const MAX_AUTO_OFF_MINUTES = 1440;
+const DEFAULT_AUTO_OFF_MINUTES = 30;
 
 export const DEFAULT_STATE = {
   active: true,
+  autoOffAt: null,
+  autoOffMinutes: DEFAULT_AUTO_OFF_MINUTES,
   rules: []
 };
 
@@ -24,6 +28,10 @@ function normalizeRule(rule, fallbackId) {
   };
 }
 
+export function isAutoOffDuration(value) {
+  return Number.isInteger(value) && value >= 1 && value <= MAX_AUTO_OFF_MINUTES;
+}
+
 export function normalizeState(value) {
   if (!value || typeof value !== "object") return cloneDefaultState();
 
@@ -31,8 +39,11 @@ export function normalizeState(value) {
     ? value.rules
     : Array.isArray(value.rules?.request) ? value.rules.request : null;
 
+  const active = value.active !== false;
   return {
-    active: value.active !== false,
+    active,
+    autoOffAt: active && Number.isSafeInteger(value.autoOffAt) && value.autoOffAt > 0 ? value.autoOffAt : null,
+    autoOffMinutes: isAutoOffDuration(value.autoOffMinutes) ? value.autoOffMinutes : DEFAULT_AUTO_OFF_MINUTES,
     rules: savedRules
       ? enforceExclusiveEnabledRules(savedRules
         .map((rule, index) => normalizeRule(rule, `req-${index + 1}`))
@@ -42,4 +53,27 @@ export function normalizeState(value) {
         }))
       : cloneDefaultState().rules
   };
+}
+
+export function expireAutoOff(state, now = Date.now()) {
+  if (state.autoOffAt === null || state.autoOffAt > now) return state;
+  return { ...state, active: false, autoOffAt: null };
+}
+
+export function applyStatePatch(state, patch, now = Date.now()) {
+  const current = expireAutoOff(state, now);
+  const setsDuration = Object.hasOwn(patch, "autoOffMinutes");
+  if (setsDuration && !isAutoOffDuration(patch.autoOffMinutes)) throw new Error("Invalid auto-off duration");
+
+  const next = normalizeState({
+    ...current,
+    active: typeof patch.active === "boolean" ? patch.active : current.active,
+    autoOffMinutes: setsDuration ? patch.autoOffMinutes : current.autoOffMinutes,
+    rules: Object.hasOwn(patch, "rules") ? patch.rules : current.rules
+  });
+
+  if (next.active && (!current.active || setsDuration)) {
+    next.autoOffAt = now + next.autoOffMinutes * 60_000;
+  }
+  return next;
 }

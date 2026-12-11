@@ -138,8 +138,10 @@ async function waitForFile(path, timeout = 15000) {
   throw new Error(`Timed out waiting for ${path}`);
 }
 
-async function launchBrowser(locale) {
-  const profile = await mkdtemp(join(tmpdir(), "header-patch-browser-"));
+async function launchBrowser(locale, existingProfile) {
+  const profile = existingProfile ?? await mkdtemp(join(tmpdir(), "header-patch-browser-"));
+  const portFile = join(profile, "DevToolsActivePort");
+  await rm(portFile, { force: true });
   const distPath = await realpath(distDirectory);
   const processHandle = spawn(findBrowser(), [
     "--headless=new",
@@ -164,7 +166,7 @@ async function launchBrowser(locale) {
   let stderr = "";
   processHandle.stderr.on("data", (chunk) => { stderr += chunk; });
   try {
-    const [port] = (await waitForFile(join(profile, "DevToolsActivePort"))).trim().split("\n");
+    const [port] = (await waitForFile(portFile)).trim().split("\n");
     return { cdpOrigin: `http://127.0.0.1:${port}`, extensionId: extensionIdForPath(distPath), processHandle, profile, stderr };
   } catch (error) {
     processHandle.kill("SIGTERM");
@@ -173,15 +175,15 @@ async function launchBrowser(locale) {
   }
 }
 
-async function stopBrowser(browser) {
-  if (browser.processHandle.exitCode === null) {
+async function stopBrowser(browser, { keepProfile = false } = {}) {
+  if (browser.processHandle.exitCode === null && browser.processHandle.signalCode === null) {
+    const exited = new Promise((resolvePromise) => browser.processHandle.once("exit", resolvePromise));
     browser.processHandle.kill("SIGTERM");
-    await Promise.race([
-      new Promise((resolvePromise) => browser.processHandle.once("exit", resolvePromise)),
-      sleep(3000).then(() => browser.processHandle.kill("SIGKILL"))
-    ]);
+    const forceStop = setTimeout(() => browser.processHandle.kill("SIGKILL"), 3000);
+    await exited;
+    clearTimeout(forceStop);
   }
-  await rm(browser.profile, { recursive: true, force: true });
+  if (!keepProfile) await rm(browser.profile, { recursive: true, force: true });
 }
 
 function contentType(path) {
@@ -248,7 +250,7 @@ async function waitForSelector(session, selector, timeout = 5000) {
     const deadline = Date.now() + ${timeout};
     const check = () => {
       if (document.querySelector(${JSON.stringify(selector)})) return resolvePromise(true);
-      if (Date.now() >= deadline) return reject(new Error("Selector timeout: ${selector}"));
+      if (Date.now() >= deadline) return reject(new Error(${JSON.stringify(`Selector timeout: ${selector}`)}));
       setTimeout(check, 25);
     };
     check();
@@ -864,6 +866,108 @@ async function verifyActionPopupLayout(browser) {
   await closePage(browser, controller);
 }
 
+async function runAutoOffFlow(origin) {
+  let browser = await launchBrowser("en-US");
+  const storageKey = "header-patch:state:v1";
+  const alarmName = "header-patch:auto-off";
+  const getState = `chrome.storage.local.get(${JSON.stringify(storageKey)}).then((stored) => stored[${JSON.stringify(storageKey)}])`;
+  const getAlarm = `chrome.alarms.get(${JSON.stringify(alarmName)})`;
+  const echoedHeader = `fetch("/echo", { cache: "no-store" }).then((response) => response.json()).then(({ headers }) => headers["x-auto-off"])`;
+  const rule = { id: "auto-off-test", enabled: true, key: "X-Auto-Off", value: "before edit" };
+
+  try {
+    const popupUrl = `chrome-extension://${browser.extensionId}/index.html`;
+    let popup = await seedStorage(browser, { active: true, rules: [rule] });
+    await popup.session.navigate(popupUrl);
+    await waitForSelector(popup.session, `.rule[data-rule-id="${rule.id}"]`);
+    const initial = await popup.session.evaluate(getState);
+    assert.deepEqual({ active: initial.active, minutes: initial.autoOffMinutes, deadline: initial.autoOffAt }, { active: true, minutes: 30, deadline: null });
+
+    const toggle = async (active) => {
+      await popup.session.evaluate(`document.querySelector(".switch").click()`);
+      await waitForSelector(popup.session, `.switch[aria-checked="${active}"]:enabled`);
+    };
+
+    await toggle(false);
+    const beforeDefault = Date.now();
+    await toggle(true);
+    const defaultDeadline = (await popup.session.evaluate(getState)).autoOffAt;
+    assert.ok(defaultDeadline >= beforeDefault + 30 * 60_000 && defaultDeadline <= Date.now() + 30 * 60_000);
+    assert.ok(Math.abs((await popup.session.evaluate(getAlarm)).scheduledTime - defaultDeadline) <= 1);
+
+    // Simulate a queued alarm for an older deadline. The saved deadline still controls the switch.
+    await popup.session.evaluate(`chrome.alarms.create(${JSON.stringify(alarmName)}, { when: Date.now() + 1000 })`);
+    const restored = await popup.session.evaluate(`(async () => {
+      const until = Date.now() + 10000;
+      while (Date.now() < until) {
+        const alarm = await ${getAlarm};
+        if (alarm && Math.abs(alarm.scheduledTime - ${defaultDeadline}) <= 1) return true;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return false;
+    })()`);
+    assert.equal(restored, true, "An early alarm did not restore the saved deadline");
+    assert.equal((await popup.session.evaluate(getState)).active, true);
+
+    await toggle(false);
+    assert.equal((await popup.session.evaluate(getState)).autoOffAt, null);
+    assert.equal(await popup.session.evaluate(getAlarm), undefined);
+
+    await toggle(true);
+    await popup.session.evaluate(`document.querySelector(".auto-off-button").click()`);
+    await waitForSelector(popup.session, ".auto-off-dialog[open]");
+    assert.equal(await popup.session.evaluate(`document.querySelector("#auto-off-minutes").value`), "30");
+    await popup.session.evaluate(setValue("#auto-off-minutes", "0"));
+    await popup.session.evaluate(`document.querySelector(".auto-off-submit").click()`);
+    await waitForSelector(popup.session, `#auto-off-minutes[aria-invalid="true"]`);
+    assert.equal((await popup.session.evaluate(getState)).autoOffMinutes, 30);
+    await popup.session.evaluate(setValue("#auto-off-minutes", "1"));
+    const beforeCustom = Date.now();
+    await popup.session.evaluate(`document.querySelector(".auto-off-submit").click()`);
+    await waitForCondition(popup.session, `!document.querySelector(".auto-off-dialog").open`);
+    const custom = await popup.session.evaluate(getState);
+    assert.equal(custom.autoOffMinutes, 1);
+    assert.ok(custom.autoOffAt >= beforeCustom + 60_000 && custom.autoOffAt <= Date.now() + 60_000);
+    assert.match(await popup.session.evaluate(`document.querySelector(".auto-off-button").textContent`), /^0[01]:\d{2}$/);
+    await popup.session.evaluate(setValue(".value-input", "after edit"));
+    const edited = await popup.session.evaluate(`chrome.runtime.sendMessage({ type: "GET_STATE" }).then(({ state }) => state)`);
+    assert.equal(edited.autoOffAt, custom.autoOffAt);
+    assert.deepEqual(edited.rules, [{ ...rule, value: "after edit" }]);
+
+    // Force startup to recover a missing alarm, then let it fire with no popup open.
+    assert.equal(await popup.session.evaluate(`chrome.alarms.clear(${JSON.stringify(alarmName)})`), true);
+    await closePage(browser, popup);
+    const profile = browser.profile;
+    await stopBrowser(browser, { keepProfile: true });
+    browser = await launchBrowser("en-US", profile);
+    const networkPage = await createPage(browser, origin);
+    await networkPage.session.navigate(origin);
+    assert.equal(await networkPage.session.evaluate(echoedHeader), "after edit");
+    let received = "after edit";
+    while (received !== undefined && Date.now() < custom.autoOffAt + 25_000) {
+      await sleep(500);
+      received = await networkPage.session.evaluate(echoedHeader);
+    }
+    assert.equal(received, undefined, "Requests still carry the Header after the deadline");
+
+    popup = await createPage(browser, popupUrl);
+    await popup.session.navigate(popupUrl);
+    await waitForSelector(popup.session, `.switch[aria-checked="false"]`);
+    const expired = await popup.session.evaluate(getState);
+    assert.equal(expired.autoOffAt, null);
+    assert.equal(expired.autoOffMinutes, 1);
+    assert.deepEqual(expired.rules, edited.rules);
+    assert.equal(await popup.session.evaluate(`chrome.action.getBadgeText({})`), "OFF");
+    await toggle(true);
+    assert.equal(await networkPage.session.evaluate(echoedHeader), "after edit");
+    assert.deepEqual(popup.session.errors, []);
+    await closePage(browser, popup);
+    await closePage(browser, networkPage);
+  } finally {
+    await stopBrowser(browser);
+  }
+}
+
 if (!existsSync(join(distDirectory, "manifest.json"))) throw new Error("Build output is missing. Run npm run build before npm run test:e2e.");
 await mkdir(resultsDirectory, { recursive: true });
 const server = await startLocalServer();
@@ -878,6 +982,8 @@ try {
       await stopBrowser(browser);
     }
   }
+  await runAutoOffFlow(server.origin);
+  console.log("Auto-off timer browser flow: PASS");
 } finally {
   await server.close();
 }
